@@ -1,0 +1,22 @@
+
+# === Variables del despliegue ===
+app_repo: "git@github.com:BITWORD-S-A-S/Bitword-Portal.git"  
+app_version: "master"                                   # Rama o tag
+app_base: "$HOME/bitword_app"                         # Base del proyecto en destino
+releases_dir: "{{ app_base }}/releases"
+current_link: "{{ app_base }}/current"
+release_version: "{{ now(fmt='%Y%m%d') }}"
+config_file: "/var/www/production/bitword_app/config"
+logs_file: "/var/www/production/bitword_app/www/logs"
+keep_releases: 5
+ssh_key_path: "/home/deploy/.ssh/deploy_key"
+
+# Ruta del health check (se usa con inventory_hostname)
+app_healthcheck_path: "/index.php"
+
+# Nombre del servicio de Nginx
+nginx_service: "nginx"
+# PHP-FPM será detectado dinámicamente; valor por defecto si no se detecta:
+php_fpm_default: "php-fpm"
+
+

@@ -1,0 +1,9 @@
+
+- name: Deploy Bitword API
+  hosts: webapp_servers
+  gather_facts: no
+  become_user: deploy
+  become: yes
+  serial: 50  # Despliegue por lotes para manejar concurrencia/estado
+  roles:
+    - bitwordapi_deploy

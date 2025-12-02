@@ -1,0 +1,50 @@
+
+---
+# Rollback: mover enlace 'current' al release anterior y reiniciar servicios
+- name: List releases
+  shell: ls -d {{ releases_dir }}/*.version | xargs -n1 basename
+  register: releases_list
+  changed_when: false
+  failed_when: releases_list.rc != 0
+
+- name: Set releases sorted
+  set_fact:
+    releases_sorted: "{{ releases_list.stdout_lines | sort }}"
+
+- name: Determine previous release
+  set_fact:
+    previous_release: "{{ releases_sorted | length > 1 and releases_sorted[-2] or None }}"
+
+- name: Fail if no previous release
+  fail:
+    msg: "No hay release previo para rollback en {{ inventory_hostname }}"
+  when: previous_release is not defined or previous_release == None
+
+- name: Switch current symlink to previous release
+  file:
+    path: "{{ current_link }}"
+    src: "{{ releases_dir }}/{{ previous_release }}"
+    state: link
+    force: yes
+
+- name: Health check after rollback
+  uri:
+    url: "https://{{ hostvars[inventory_hostname].ansible_host | default(inventory_hostname) }}{{ app_healthcheck_path }}"
+    method: GET
+    status_code: 200
+    return_content: yes
+    validate_certs: no
+  register: rollback_health
+  retries: 5
+  delay: 5
+  until: rollback_health.status == 200
+
+- name: Notify Slack rollback (optional)
+  when: slack_webhook is defined and slack_webhook | length > 0
+  uri:
+    url: "{{ slack_webhook }}"
+    method: POST
+    body_format: json
+    body:
+      text: ":warning: Rollback ejecutado en {{ inventory_hostname }}. Release activo: {{ previous_release }}"
+    status_code: 200

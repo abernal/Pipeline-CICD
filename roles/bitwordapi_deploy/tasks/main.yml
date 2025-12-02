@@ -1,0 +1,128 @@
+
+---
+# Rol de despliegue: instalación, clonación, build, servicio, health check y (en rescue) rollback
+- name: Ensure App Base directories exist
+  file:
+    path: "{{ app_base }}"
+    state: directory
+    mode: '0755'
+
+- name: Ensure Releases Base directories exist
+  file:
+    path: "{{ releases_dir }}"
+    state: directory
+    mode: '0755'
+
+- name: Update config current symlink atomically
+  file:
+    path: "{{ releases_dir }}/config"
+    src: "{{ config_file }}"
+    state: link
+    force: yes
+
+- name: Update logs current symlink atomically
+  file:
+    path: "{{ releases_dir }}/logs"
+    src: "{{ logs_file }}"
+    state: link
+    force: yes
+
+- name: Detect PHP-FPM service name
+  vars:
+    candidate_services:
+      - php7.4-fpm
+      - php-fpm
+  shell: "systemctl list-units --type=service --all | grep -q {{ item }}"
+  register: php_fpm_detect
+  changed_when: false
+  failed_when: false
+  loop: "{{ candidate_services }}"
+
+- name: Set PHP-FPM service fact
+  set_fact:
+    php_fpm_service: "{{ (php_fpm_detect.results | selectattr('rc','eq',0) | map(attribute='item') | list)[0] | default(php_fpm_default) }}"
+
+- name: Compute release name (timestamp)
+  set_fact:
+    release_path: "{{ releases_dir }}/{{ release_version }}.version"
+
+- name: Create release directory
+#  shell: sudo mkdir {{ release_path }} && sudo chown www-data:www-data {{ release_path }}
+  file:
+    path: "{{ release_path }}"
+    state: directory
+#    owner: www-data
+#    group: www-data
+    mode: '0755'
+
+- block:
+    - name: Clone application repository into release
+      git:
+        repo: "{{ app_repo }}"
+        dest: "{{ release_path }}"
+        version: "{{ app_version }}"
+        key_file: "{{ ssh_key_path }}"
+        accept_hostkey: yes
+        update: yes
+        force: yes
+
+    - name: Delete composer.lock 
+      ansible.builtin.file:
+        path: "{{ release_path }}/composer.lock"
+        state: absent
+
+    - name: Run composer install
+      command: composer install
+      args:
+        chdir: "{{ release_path }}"
+      register: composer_install
+      failed_when: composer_install.rc != 0
+
+    - name: Update current symlink atomically
+      file:
+        path: "{{ current_link }}"
+        src: "{{ release_path }}"
+        state: link
+  #      owner: www-data
+  #      group: www-data
+        force: yes
+
+    - name: Enable log folder permissions
+      shell: setfacl -R -m u:www-data:rwX "{{ releases_dir }}/application/logs"
+      register: setfacl_logs
+      failed_when: setfacl_logs.rc != 0
+      
+    - name: Recargar php7.4-fpm con systemctl
+      shell: sudo systemctl reload php7.4-fpm
+      when: php_fpm_service == 'php7.4-fpm'
+      register: reload_php74
+      failed_when: reload_php74.rc != 0
+
+    - name: Health check
+      uri:
+        url: "https://{{ hostvars[inventory_hostname].ansible_host | default(inventory_hostname) }}:2087{{ app_healthcheck_path }}"
+        method: GET
+        status_code: 200
+        return_content: yes
+        validate_certs: no
+      register: health_check
+      retries: 5
+      delay: 5
+      until: health_check.status == 200
+
+    - name: Cleanup old releases (keep last N)
+      vars:
+        releases: "{{ lookup('fileglob', releases_dir + '/*') | sort }}"
+      file:
+        path: "{{ item }}"
+        state: absent
+      loop: "{{ (releases | list) | reverse | slice(keep_releases, 1000) | list | reverse }}"
+      when: releases | length > keep_releases
+
+  rescue:
+    - name: Include rollback tasks
+      include_tasks: rollback.yml
+
+  always:
+    - debug:
+        msg: "Finalizado lote en {{ inventory_hostname }}"
